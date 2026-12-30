@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ponte VR WebXR -> Roblox</title>
+  <script src="https://unpkg.com"></script>
+  <style>
+    body { font-family: sans-serif; background: #121212; color: #fff; text-align: center; padding: 20px; }
+    .card { background: #1e1e1e; padding: 20px; border-radius: 12px; max-width: 400px; margin: 15px auto; }
+    button { background: #007bff; color: white; border: none; padding: 12px 20px; border-radius: 8px; font-size: 16px; cursor: pointer; width: 100%; margin-top: 10px; }
+    button:disabled { background: #555; }
+    input { padding: 10px; font-size: 18px; text-align: center; width: 80%; border-radius: 8px; border: none; margin-top: 10px; text-transform: uppercase; }
+    #status { color: #00ff88; font-weight: bold; margin-top: 15px; }
+    #data { font-family: monospace; font-size: 14px; color: #aaa; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h2>Ponte VR OpenXR &rarr; Roblox</h2>
+
+  <div class="card" id="setup">
+    <button onclick="iniciarPC()">1. Sou o PC (Criar Sala)</button>
+    <hr style="border-color: #333; margin: 20px 0;">
+    <input type="text" id="roomInput" placeholder="CÓDIGO DA SALA" maxlength="5">
+    <button onclick="iniciarCelular()">2. Sou o Celular (Conectar)</button>
+  </div>
+
+  <div class="card" id="panel" style="display:none;">
+    <div id="status">Aguardando...</div>
+    <button id="btnVR" style="display:none;" onclick="ativarSensores()">Ativar WebXR / Giroscópio</button>
+    <div id="data">Yaw: 0 | Pitch: 0</div>
+  </div>
+
+  <script>
+    let peer, conn;
+    const statusEl = document.getElementById('status');
+    const dataEl = document.getElementById('data');
+    const localUrl = 'http://127.0.0';
+
+    function gerarCodigo() {
+      return Math.random().toString(36).substring(2, 7).toUpperCase();
+    }
+
+    // --- MODO PC ---
+    function iniciarPC() {
+      document.getElementById('setup').style.display = 'none';
+      document.getElementById('panel').style.display = 'block';
+      const codigo = gerarCodigo();
+      peer = new Peer('VR-ROBLOX-' + codigo);
+
+      peer.on('open', () => {
+        statusEl.innerText = 'CÓDIGO DA SALA: ' + codigo;
+      });
+
+      peer.on('connection', (c) => {
+        conn = c;
+        statusEl.innerText = 'Celular Conectado! Enviando ao PowerShell...';
+        conn.on('data', (dados) => {
+          dataEl.innerText = `Yaw: ${dados.yaw.toFixed(1)}° | Pitch: ${dados.pitch.toFixed(1)}°`;
+          fetch(localUrl, {
+            method: 'POST',
+            mode: 'no-cors',
+            body: JSON.stringify(dados)
+          }).catch(() => {});
+        });
+      });
+    }
+
+    // --- MODO CELULAR ---
+    function iniciarCelular() {
+      const codigo = document.getElementById('roomInput').value.trim().toUpperCase();
+      if (!codigo) return alert('Digite o código exibido no PC.');
+
+      document.getElementById('setup').style.display = 'none';
+      document.getElementById('panel').style.display = 'block';
+      statusEl.innerText = 'Conectando ao PC...';
+
+      peer = new Peer();
+      peer.on('open', () => {
+        conn = peer.connect('VR-ROBLOX-' + codigo, { reliable: false });
+        conn.on('open', () => {
+          statusEl.innerText = 'Conectado ao PC!';
+          document.getElementById('btnVR').style.display = 'block';
+        });
+      });
+    }
+
+    async function ativarSensores() {
+      document.getElementById('btnVR').style.display = 'none';
+
+      if (navigator.xr && await navigator.xr.isSessionSupported('immersive-vr')) {
+        try {
+          const session = await navigator.xr.requestSession('immersive-vr');
+          const refSpace = await session.requestReferenceSpace('local');
+          statusEl.innerText = 'Modo WebXR Ativo!';
+
+          function onXRFrame(time, frame) {
+            session.requestAnimationFrame(onXRFrame);
+            const pose = frame.getViewerPose(refSpace);
+            if (pose) {
+              const q = pose.transform.orientation;
+              const { yaw, pitch } = quaternionParaEuler(q);
+              enviarDados(yaw, pitch);
+            }
+          }
+          session.requestAnimationFrame(onXRFrame);
+          return;
+        } catch (e) {
+          console.log('WebXR falhou, usando fallback de giroscópio:', e);
+        }
+      }
+
+      statusEl.innerText = 'Modo Giroscópio Direto Ativo!';
+      window.addEventListener('deviceorientation', (e) => {
+        if (e.alpha !== null && e.beta !== null) {
+          enviarDados(e.alpha, e.gamma);
+        }
+      });
+    }
+
+    function quaternionParaEuler(q) {
+      const sinp = 2 * (q.w * q.x - q.y * q.z);
+      const pitch = Math.abs(sinp) >= 1 ? Math.sign(sinp) * 90 : Math.asin(sinp) * (180 / Math.PI);
+      const siny = 2 * (q.w * q.y + q.x * q.z);
+      const cosy = 1 - 2 * (q.x * q.x + q.y * q.y);
+      const yaw = Math.atan2(siny, cosy) * (180 / Math.PI);
+      return { yaw, pitch };
+    }
+
+    function enviarDados(yaw, pitch) {
+      dataEl.innerText = `Yaw: ${yaw.toFixed(1)}° | Pitch: ${pitch.toFixed(1)}°`;
+      if (conn && conn.open) {
+        conn.send({ yaw, pitch });
+      }
+    }
+  </script>
+</body>
+</html>
